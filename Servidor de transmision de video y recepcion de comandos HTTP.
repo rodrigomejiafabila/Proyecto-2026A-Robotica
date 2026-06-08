@@ -1,0 +1,127 @@
+/*
+  Servidor de transmision de video y recepcion de comandos HTTP.
+  Arquitectura ligera para delegar el procesamiento neuronal a un equipo externo.
+*/
+
+#include "esp_wifi.h"
+#include "esp_camera.h"
+#include <WiFi.h>
+#include "soc/soc.h"
+#include "soc/rtc_cntl_reg.h"
+
+// Configuracion de red inalambrica en modo Abierto (sin cifrado WPA2)
+const char* ssid1 = "Robot A55";
+
+// Vinculacion de variables y rutinas alojadas en app_httpd.cpp
+extern volatile unsigned int motor_speed;
+extern void robot_stop();
+extern void robot_setup();
+extern uint8_t robo;
+extern volatile unsigned long previous_time;        
+extern volatile unsigned long move_interval; 
+extern void startCameraServer();
+
+bool manual_light = false;
+
+// Asignacion estatica de pines para el hardware de la camara OV2640
+#define PWDN_GPIO_NUM     32
+#define RESET_GPIO_NUM    -1
+#define XCLK_GPIO_NUM      0
+#define SIOD_GPIO_NUM     26
+#define SIOC_GPIO_NUM     27
+#define Y9_GPIO_NUM       35
+#define Y8_GPIO_NUM       34
+#define Y7_GPIO_NUM       39
+#define Y6_GPIO_NUM       36
+#define Y5_GPIO_NUM       21
+#define Y4_GPIO_NUM       19
+#define Y3_GPIO_NUM       18
+#define Y2_GPIO_NUM        5
+#define VSYNC_GPIO_NUM    25
+#define HREF_GPIO_NUM     23
+#define PCLK_GPIO_NUM     22
+
+void setup() {
+  // Desactiva la deteccion de caida de voltaje para evitar reinicios subitos
+  WRITE_PERI_REG(RTC_CNTL_BROWN_OUT_REG, 0); 
+  
+  Serial.begin(115200);
+  Serial.println();
+
+  // Configuracion de registros y pines de la camara
+  camera_config_t config;
+  config.ledc_channel = LEDC_CHANNEL_0;
+  config.ledc_timer = LEDC_TIMER_0;
+  config.pin_d0 = Y2_GPIO_NUM;
+  config.pin_d1 = Y3_GPIO_NUM;
+  config.pin_d2 = Y4_GPIO_NUM;
+  config.pin_d3 = Y5_GPIO_NUM;
+  config.pin_d4 = Y6_GPIO_NUM;
+  config.pin_d5 = Y7_GPIO_NUM;
+  config.pin_d6 = Y8_GPIO_NUM;
+  config.pin_d7 = Y9_GPIO_NUM;
+  config.pin_xclk = XCLK_GPIO_NUM;
+  config.pin_pclk = PCLK_GPIO_NUM;
+  config.pin_vsync = VSYNC_GPIO_NUM;
+  config.pin_href = HREF_GPIO_NUM;
+  config.pin_sscb_sda = SIOD_GPIO_NUM;
+  config.pin_sscb_scl = SIOC_GPIO_NUM;
+  config.pin_pwdn = PWDN_GPIO_NUM;
+  config.pin_reset = RESET_GPIO_NUM;
+  config.xclk_freq_hz = 20000000;
+  config.pixel_format = PIXFORMAT_JPEG;
+  
+  // Asignacion dinamica de buffer basada en hardware disponible
+  if(psramFound()){
+    config.frame_size = FRAMESIZE_QVGA;
+    config.jpeg_quality = 10;
+    config.fb_count = 2;
+  } else {
+    config.frame_size = FRAMESIZE_QVGA;
+    config.jpeg_quality = 12;
+    config.fb_count = 1;
+  }
+
+  esp_camera_init(&config);
+
+  sensor_t * s = esp_camera_sensor_get();
+  s->set_framesize(s, FRAMESIZE_QVGA);
+  s->set_vflip(s, 1);
+  s->set_hmirror(s, 1);
+
+  // Despliegue de red inalambrica forzando el modo Punto de Acceso (AP)
+  WiFi.disconnect(true);
+  delay(100);
+  WiFi.mode(WIFI_AP);
+  WiFi.softAP(ssid1); 
+  
+  IPAddress myIP = WiFi.softAPIP();
+  Serial.print("IP del servidor: ");
+  Serial.println(myIP);
+
+  // Inicializa las rutas HTTP
+  startCameraServer();
+
+  // Configuracion inicial de hardware de potencia
+  ledcSetup(7, 5000, 8);
+  ledcAttachPin(4, 7);  
+  robot_setup();
+  
+  pinMode(33, OUTPUT);
+  digitalWrite(33, LOW);
+      
+  previous_time = millis();
+}
+
+void loop() {
+  unsigned long currentMillis = millis();
+
+  // Sistema de frenado automatico por inactividad
+  if(robo && (currentMillis - previous_time >= move_interval)) {
+    previous_time = currentMillis;
+    robot_stop();
+    robo = 0;
+  }
+  
+  delay(10);
+}
